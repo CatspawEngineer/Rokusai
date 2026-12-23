@@ -1,0 +1,15 @@
+<!doctype html><html lang="ja"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Rokusai（六彩）｜ 6色電子ペーパー</title>
+<link rel="stylesheet" href="/style.css">
+
+<header><div><small>ROKUSAI　 /　 6 INKS　 /　 XYZA</small><h1>Rokusai（六彩）</h1>27 mm 角の仕上がりを比べる</div><label class="file">画像を選ぶ<input hidden type="file" id="pick" accept="image/*"></label></header>
+<nav><span id="status">画像をドロップ、または選択してください。処理は端末内で完結します。</span><select id="size" aria-label="プレビュー倍率"><option value="">等倍</option><option value="mini">縮小 102 px</option><option value="large">拡大</option></select></nav>
+<section style="background:#153c39;color:white;margin-bottom:16px"><nav><strong>USB-NFC4/E　・　240 × 240</strong><button id="check">接続・再照合</button><select id="target"><option value="1">B　Stucki</option><option value="2">C　Floyd–Steinberg</option><option value="3">D　白黒</option><option value="0">テストパターン</option></select><button id="write" style="background:#ffcc76;color:#342000;font-weight:bold">実機に書き込む</button></nav><details style="color:#193334;text-align:left;margin:6px"><summary>通信タイミング（ms）</summary><p>接続後・各パケット間・区画の境界・画面更新前の順です。境界では通常のパケット間隔を置き換えます。</p><select id="timing"><option value="long">更新前2秒　500 / 10 / 100 / 2000</option><option value="paced" selected>標準（paced）　500 / 10 / 100 / 500</option><option value="refresh">更新前のみ　0 / 0 / 0 / 500</option><option value="old">V6.1 相当　0 / 0 / 0 / 0</option></select></details><div id="retryBox" hidden style="background:#fff1d8;color:#523400;padding:12px;border-radius:8px"><strong>更新のみ再試行（実験機能）</strong><p>表示が変わらず、一度も点滅せず、同じ端末を載せたままの場合に限ります。直前の画像が保持されている保証はありません。接続確認や再書き込みで無効になります。</p><button id="retry">一度も点滅しなかったので更新のみ試す</button></div><progress id="bar" aria-label="画像転送パケット数"   max="116" value="0" style="width:100%;accent-color:#85f2ce"></progress><div id="msg" role="status">キーホルダーを載せて「接続確認」を押してください。</div></section><main><article><h2>切り抜き　1 : 1</h2><canvas id="stage" tabindex="0" aria-label="切り抜き枠。矢印キーで移動、プラスとマイナスで倍率変更"></canvas><div id="coord">画像を選択してください</div>
+<div id="cropTools"><button id="plus">＋ 拡大</button><button id="minus">− 縮小</button><button id="center">中央</button><button id="full">枠を戻す</button></div>
+<p>枠内をドラッグして移動。四隅またはホイールで大きさを調整。枠外をクリックするとその位置が中心になります。矢印キーで 1 px、Shift 併用で 10 px 移動。</p><h2>画質調整</h2><select id="preset"><option>暗い鎧・金属</option><option>写真</option><option>イラスト</option><option>補正なし</option></select> <button id="reset">戻す</button><div id="controls"></div>
+<label><input type="checkbox" id="sim"> B〜D を近似発色で表示</label><p>PNG は選択したサイズで保存。近似表示の色は保存されません。</p></article>
+<aside id="grid"></aside></main>
+<details open><summary>テストパターンと発色設定</summary><p>取り付け穴を上にしたとき、最上段が黒・白・赤・黄・青・緑、最下段が細線なら正常です。</p><figure><canvas id="chart" width="240" height="240"></canvas><a id="test" download="XYZA-test.png">テスト画像を保存</a></figure>
+<p>初期値は仮の発色です。実機の色見本を同じ照明で撮り、各色の中央の RGB に合わせてください。B・C の色選択と近似表示に反映します。撮影条件で色は変わります。</p>
+<div id="inks"></div><button id="save">発色を端末に記録</button> <button id="clear">初期色に戻す</button> <span id="note"></span></details>
+<script src="/app.js"></script>
+</html>
