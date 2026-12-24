@@ -35,6 +35,13 @@ class TestRokusai(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 r.uid_from_atr(bad)
 
+    def test_reader_selection(self):
+        self.assertEqual(r.choose_reader(['Circle USBNFC4 0', 'Other']), 'Circle USBNFC4 0')
+        self.assertEqual(r.choose_reader(['Other']), 'Other')
+        self.assertEqual(r.choose_reader(['A', 'B'], 'B'), 'B')
+        with self.assertRaises(RuntimeError):
+            r.choose_reader(['A', 'B'])
+
     def test_packets(self):
         self.assertEqual(len(self.packets), 116)
         for k, packet in enumerate(self.packets):
