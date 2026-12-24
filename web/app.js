@@ -142,8 +142,24 @@ function encode(src){
  let b=pixels[y*120+119-x];data[y*120+x]=(b<<4)|(b>>4)}
  return data
 }
-let pending=false,retryToken=null;
-function lock(on){$('retry').disabled=on||!retryToken;$('timing').disabled=on;$('check').disabled=$('write').disabled=$('target').disabled=on}
+let pending=false,retryToken=null,readerAvailable=false;
+function ensureReaderPicker(){
+ let select=document.createElement('select');select.id='reader';select.setAttribute('aria-label','使用するPC/SCリーダー');
+ let option=document.createElement('option');option.textContent='リーダー一覧を取得中…';select.append(option);
+ let label=document.createElement('label');label.textContent='使用するPC/SCリーダー：';label.append(select);
+ let section=document.querySelector('section');section.prepend(label);section.querySelector('strong').textContent='PC/SC NFCリーダー　・　240 × 240'
+}
+function lock(on){$('retry').disabled=on||!retryToken;$('timing').disabled=$('reader').disabled=on||!readerAvailable;$('check').disabled=$('write').disabled=$('target').disabled=on}
+async function loadReaders(){
+ try{
+  let r=await fetch('/readers',{cache:'no-store'});if(!r.ok)throw Error();
+  let list=(await r.json()).readers||[],sel=$('reader'),old=sel.value;
+  sel.innerHTML='';list.forEach(name=>{let o=document.createElement('option');o.value=o.textContent=name;sel.append(o)});
+  if(list.includes(old))sel.value=old;
+  readerAvailable=!!list.length;sel.disabled=!readerAvailable;
+  if(!list.length){let o=document.createElement('option');o.textContent='リーダーが見つかりません';sel.append(o)}
+ }catch{readerAvailable=false;$('reader').innerHTML='<option>リーダー一覧を取得できません</option>';$('reader').disabled=true}
+}
 async function poll(){
  try{let r=await fetch('/state',{cache:'no-store'});if(!r.ok)throw Error();
  let s=await r.json();if(!pending){retryToken=s.retry;$('retryBox').hidden=!retryToken;$('msg').textContent=s.msg;$('bar').value=s.count;lock(s.busy)}}
@@ -154,7 +170,7 @@ async function act(write){
  if(write){clearTimeout(timer);render();try{body=encode(+sel.value?frames[+sel.value]:chart())}catch(e){alert(e.message);return}
  if(!confirm(sel.selectedOptions[0].text+' で実機の表示を上書きします。完了まで動かさないでください。'))return}
  pending=true;lock(true);
- try{let r=await fetch(write?'/write':'/check',{method:'POST',headers:{'X-XYZA':'v62','X-Timing':$('timing').value},body});if(!r.ok)alert('受付エラー '+r.status)}
+ try{let r=await fetch(write?'/write':'/check',{method:'POST',headers:{'X-XYZA':'v62','X-Timing':$('timing').value,'X-Reader':$('reader').value},body});if(!r.ok)alert('受付エラー '+r.status)}
  catch{alert('通信エラー。再送前に端末ログを確認してください。')}
  finally{pending=false;await poll()}
 }
@@ -168,4 +184,4 @@ $('retry').onclick=async()=>{
  }catch{alert('通信エラー。再送せず実機を確認してください。')}
  finally{pending=false;await poll()}
 };
-$('check').onclick=()=>act(false);$('write').onclick=()=>act(true);poll();setInterval(poll,600)
+ensureReaderPicker();$('check').onclick=()=>act(false);$('write').onclick=()=>act(true);loadReaders();poll();setInterval(poll,600)
