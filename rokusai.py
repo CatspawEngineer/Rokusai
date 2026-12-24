@@ -1,24 +1,42 @@
-"""Rokusai: Windows PC/SC writer for XYZA 240x240 six-color displays."""
-import sys, json
+"""Rokusai: cross-platform PC/SC writer for XYZA 240x240 six-color displays."""
+import os, sys, json
 from pathlib import Path
 import ctypes as c
 from time import sleep
 
 D, P, W = c.c_uint32, c.c_void_p, c.c_wchar_p
+WINDOWS = sys.platform == 'win32'
+READER_DEFAULT = "Circle USBNFC4 0"
+READER = os.environ.get('ROKUSAI_READER', '')
+
+if WINDOWS:
+    dll = c.WinDLL('winscard.dll')
+    reader_type = W
+    suffix = 'W'
+else:
+    # macOS ships PC/SC Lite. Linux uses the same API and is useful for
+    # development, so accept its usual library name as well.
+    library = 'libpcsclite.dylib' if sys.platform == 'darwin' else 'libpcsclite.so.1'
+    dll = c.CDLL(library)
+    reader_type = P
+    suffix = ''
+
 class State(c.Structure):
-    _fields_ = [('reader', W), ('user', P), ('current', D), ('event', D),
+    _fields_ = [('reader', reader_type), ('user', P), ('current', D), ('event', D),
                 ('length', D), ('atr', c.c_ubyte * 36)]
 
-dll = c.WinDLL('winscard.dll')
 def bind(name, *args):
     f = getattr(dll, 'SCard'+name)
     f.argtypes, f.restype = args, D
     return f
 
 start = bind('EstablishContext', D, P, P, c.POINTER(P))
-readers = bind('ListReadersW', P, W, W, c.POINTER(D))
-status = bind('GetStatusChangeW', P, D, c.POINTER(State), D)
+readers = bind('ListReaders'+suffix, P, P, reader_type, c.POINTER(D))
+status = bind('GetStatusChange'+suffix, P, D, c.POINTER(State), D)
 release = bind('ReleaseContext', P)
+free_memory = getattr(dll, 'SCardFreeMemory', None)
+if free_memory:
+    free_memory.argtypes, free_memory.restype = [P, P], D
 
 def check(code):
     if code:
@@ -29,7 +47,46 @@ def check(code):
         raise SystemExit(f'PC/SC 0x{code:08X} '+msg.get(code,'Check reader and driver.'))
 
 
-READER = "Circle USBNFC4 0"
+def list_readers(ctx):
+    """Return PC/SC reader names, regardless of the platform string ABI."""
+    if WINDOWS:
+        size = D(0)
+        code = readers(ctx, None, None, c.byref(size))
+        if code not in (0, 0x80100008):  # SCARD_E_INSUFFICIENT_BUFFER
+            check(code)
+        buf = c.create_unicode_buffer(size.value)
+        check(readers(ctx, None, buf, c.byref(size)))
+        return [name for name in buf[:size.value].split('\0') if name]
+    size = D(0)
+    code = readers(ctx, None, None, c.byref(size))
+    if code not in (0, 0x80100008):  # SCARD_E_INSUFFICIENT_BUFFER
+        check(code)
+    buf = c.create_string_buffer(size.value)
+    check(readers(ctx, None, buf, c.byref(size)))
+    return [name.decode('utf-8') for name in buf.raw[:size.value].split(b'\0') if name]
+
+
+def choose_reader(available, preferred=None):
+    """Choose a configured reader, the known default, or the only reader."""
+    preferred = preferred or READER or READER_DEFAULT
+    if preferred in available:
+        return preferred
+    if len(available) == 1:
+        return available[0]
+    if not available:
+        raise RuntimeError('PC/SCリーダーが見つかりません。接続とドライバーを確認してください')
+    raise RuntimeError('リーダーを特定できません。ROKUSAI_READER に名前を指定してください: '
+                       + ', '.join(available))
+
+
+def reader_value(name):
+    """Convert a reader name to the platform PC/SC string argument."""
+    if WINDOWS:
+        return name
+    # Keep the c_char_p object alive through the native call.
+    return c.cast(c.c_char_p(name.encode('utf-8')), P)
+
+
 def uid_from_atr(atr):
     if len(atr) != 11 or atr[:5] != bytes.fromhex("3B 86 80 01 90") or atr[9] != 0:
         raise RuntimeError("XYZA absent or unexpected ATR")
@@ -40,11 +97,12 @@ def uid_from_atr(atr):
         raise RuntimeError("ATR checksum mismatch")
     return atr[5:9]
 
-connect = bind("ConnectW", P, W, D, D, c.POINTER(P), c.POINTER(D))
+connect = bind("Connect"+suffix, P, reader_type, D, D, c.POINTER(P), c.POINTER(D))
 disconnect = bind("Disconnect", P, D)
 
-def observe(ctx):
-    s = State(reader=READER)
+def observe(ctx, reader=None):
+    name = reader or READER
+    s = State(reader=reader_value(name))
     check(status(ctx, 0, c.byref(s), 1))
     if s.event & 12:
         raise SystemExit("Reader unavailable")
@@ -190,11 +248,13 @@ def run(packets,write,retry_uid=None):
     ctx,card,proto=P(),P(),D()
     check(start(0,None,None,c.byref(ctx)))
     try:
-        atr=observe(ctx)
+        reader = choose_reader(list_readers(ctx))
+        log('Using PC/SC reader: '+reader)
+        atr=observe(ctx, reader)
         uid=uid_from_atr(atr)
-        check(connect(ctx,READER,1,2,c.byref(card),c.byref(proto)))
+        check(connect(ctx,reader_value(reader),1,2,c.byref(card),c.byref(proto)))
         try:
-            if proto.value!=2 or observe(ctx)!=atr:
+            if proto.value!=2 or observe(ctx, reader)!=atr:
                 raise RuntimeError('Protocol or ATR mismatch')
             pci=PCI(2,c.sizeof(PCI))
             def exchange(cmd):
@@ -246,7 +306,7 @@ def worker(packets,profile,retry_uid=None):
     log(f'{profile} delays_ms={timing} write={bool(packets)} manual_retry={retry}')
     try:
         recovered=run(packets,bool(packets) or retry,retry_uid)
-        msg='更新完了 ・ 本体の表示を確認してください' if packets else '照合成功 ・ USB-NFC4/E と XYZA を確認しました'
+        msg='更新完了 ・ 本体の表示を確認してください' if packets else '照合成功 ・ PC/SCリーダーとXYZAを確認しました'
         if retry:
             msg='手動再試行 ・ DE 01→00 を確認。実機の表示を確認してください'
         elif recovered:
