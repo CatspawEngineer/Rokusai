@@ -87,6 +87,18 @@ def reader_value(name):
     return c.cast(c.c_char_p(name.encode('utf-8')), P)
 
 
+def available_readers():
+    """List readers through a short-lived PC/SC context for the WebUI."""
+    ctx = P()
+    check(start(0, None, None, c.byref(ctx)))
+    try:
+        return list_readers(ctx)
+    finally:
+        code = release(ctx)
+        if code:
+            log(f'SCardReleaseContext 0x{code:08X}')
+
+
 def uid_from_atr(atr):
     if len(atr) != 11 or atr[:5] != bytes.fromhex("3B 86 80 01 90") or atr[9] != 0:
         raise RuntimeError("XYZA absent or unexpected ATR")
@@ -244,11 +256,11 @@ def transfer(exchange,packets,write,uid,wait=sleep,retry_uid=None):
         raise RetryCandidate(uid)
     raise RuntimeError('DEで完了を確認できませんでした')
 
-def run(packets,write,retry_uid=None):
+def run(packets,write,retry_uid=None,reader_name=None):
     ctx,card,proto=P(),P(),D()
     check(start(0,None,None,c.byref(ctx)))
     try:
-        reader = choose_reader(list_readers(ctx))
+        reader = choose_reader(list_readers(ctx), reader_name)
         log('Using PC/SC reader: '+reader)
         atr=observe(ctx, reader)
         uid=uid_from_atr(atr)
@@ -266,7 +278,12 @@ def run(packets,write,retry_uid=None):
                     raise DeviceIOError('PC/SC 0x0000045D')
                 check(code)
                 return rx.raw[:size.value]
-            return transfer(exchange,packets,write,uid,retry_uid=retry_uid)
+            try:
+                result = transfer(exchange,packets,write,uid,retry_uid=retry_uid)
+            except RetryCandidate as err:
+                err.reader = reader
+                raise
+            return result, reader
         finally:
             code=disconnect(card,0)
             if code: log(f'SCardDisconnect 0x{code:08X}')
@@ -295,7 +312,7 @@ def make_packets(data):
 
 ticket=None
 
-def worker(packets,profile,retry_uid=None):
+def worker(packets,profile,retry_uid=None,reader_name=None):
     global ticket
     retry=retry_uid is not None
     token=None
@@ -305,7 +322,7 @@ def worker(packets,profile,retry_uid=None):
     started=perf_counter()
     log(f'{profile} delays_ms={timing} write={bool(packets)} manual_retry={retry}')
     try:
-        recovered=run(packets,bool(packets) or retry,retry_uid)
+        recovered, selected_reader=run(packets,bool(packets) or retry,retry_uid,reader_name)
         msg='更新完了 ・ 本体の表示を確認してください' if packets else '照合成功 ・ PC/SCリーダーとXYZAを確認しました'
         if retry:
             msg='手動再試行 ・ DE 01→00 を確認。実機の表示を確認してください'
@@ -313,7 +330,7 @@ def worker(packets,profile,retry_uid=None):
             msg='D4応答なし ・ DE 01→00 を確認。実機の表示を確認してください'
     except RetryCandidate as e:
         token=logfile.stem
-        ticket=(token,e.uid,perf_counter()+120)
+        ticket=(token,e.uid,perf_counter()+120,getattr(e,'reader',reader_name))
         msg=str(e)+'。一度も点滅しなかった場合のみ、2分以内に手動再試行できます。'
     except (Exception,SystemExit) as e:
         msg='停止 ・ '+str(e)+'　再送前に実機を確認してください'
@@ -346,6 +363,12 @@ class Handler(BaseHTTPRequestHandler):
             if not active or perf_counter()>=active[2]:
                 snapshot['retry']=None
             return self.reply(200,json.dumps(snapshot).encode(),'application/json')
+        if self.path=='/readers':
+            try:
+                data=json.dumps({'readers':available_readers()},ensure_ascii=False).encode()
+            except (Exception,SystemExit) as err:
+                return self.reply(503,json.dumps({'error':str(err)},ensure_ascii=False).encode(),'application/json')
+            return self.reply(200,data,'application/json; charset=utf-8')
         self.reply(404)
     def do_POST(self):
         global ticket
@@ -360,15 +383,17 @@ class Handler(BaseHTTPRequestHandler):
         except ValueError:return self.reply(400)
         if not gate.acquire(False):return self.reply(409)
         retry_uid=None
+        reader_name=self.headers.get('X-Reader','').strip() or None
         if self.path=='/retry':
             if not ticket or self.headers.get('X-No-Flash')!=ticket[0] or perf_counter()>=ticket[2]:
                 gate.release()
                 return self.reply(409)
             retry_uid=ticket[1]
+            reader_name=ticket[3]
             profile='long'
         ticket=None
         state.update(retry=None,busy=True,count=0,msg='対象機器を照合中…')
-        threading.Thread(target=worker,args=(packets,profile,retry_uid)).start()
+        threading.Thread(target=worker,args=(packets,profile,retry_uid,reader_name)).start()
         self.reply(202)
 
 if __name__=='__main__':

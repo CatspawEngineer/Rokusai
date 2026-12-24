@@ -24,7 +24,7 @@ macOS:
 python3 ./rokusai.py
 ```
 
-複数のリーダーを接続している場合は、PC/SCに表示される名前を環境変数で指定できます。
+複数のリーダーを接続している場合は、WebUIのリーダー選択欄から使用する機器を選べます。UIを使わずに起動する場合は、PC/SCに表示される名前を環境変数で指定できます。
 
 ```bash
 ROKUSAI_READER="リーダー名" python3 ./rokusai.py
