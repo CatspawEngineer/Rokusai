@@ -17,12 +17,31 @@ let j=i+N*dy+dx;if(j<0||j>=N*N||i%N+dx<0||i%N+dx>=N)continue;sum+=L[j];n++}
 let t=cl((l-black)/(255-black),0,1),q=255*t**(1-lift*.006)+cl((l-sum/n)*edge*.013,-28,28)*Math.min(1,t*12,(1-t)*6);
 for(let k=0;k<3;k++)buf[4*i+k]=q+(src[4*i+k]-l)*sat/100*Math.min(1,t*18);
 buf[4*i+3]=255}return buf}
-const kernels=[[[0,8,4],[2,4,8,4,2],[1,2,4,2,1]],[[0,7],[3,5,1]]];
-function dither(src,ink,guard,m){
-let err=new Float32Array(3*N*N),out=new Uint8ClampedArray(4*N*N),lines=kernels[m%2],cnt=0;
+const stucki=[[0,8,4],[2,4,8,4,2],[1,2,4,2,1]];
+const modes=[
+ {name:'補正のみ / Einky用'},
+ {name:'Stucki',lines:stucki,divisor:42},
+ {name:'Floyd–Steinberg',lines:[[0,7],[3,5,1]],divisor:16},
+ {name:'白黒 / Stucki',lines:stucki,divisor:42,mono:true},
+ // Atkinson distributes only 6/8 of the error.
+ {name:'Atkinson',lines:[[0,1,1],[1,1,1],[1]],divisor:8},
+ {name:'ディザなし',lines:[]}
+];
+// Average reflected light in linear RGB, scaled to the existing 0–255 error units.
+const linearRGB=Float32Array.from({length:256},(_,i)=>{
+ let v=i/255;
+ return 255*(v<=.04045?v/12.92:((v+.055)/1.055)**2.4)
+});
+function dither(src,ink,guard,mode,linear=false){
+linear=linear&&!mode.mono&&mode.lines.length>0;
+if(linear)ink=ink.map(p=>p.map(v=>linearRGB[v]));
+let err=new Float32Array(3*N*N),out=new Uint8ClampedArray(4*N*N),lines=mode.lines,cnt=0;
 let targets=raw.map((p,n)=>p.map((_,k)=>255*(ink[n][k]-ink[0][k])/Math.max(10,ink[1][k]-ink[0][k])));
 for(let y=0;y<N;y++)for(let j=0;j<N;j++){
-let dir=y%2?-1:1,x=dir<0?(N-1)-j:j,i=y*N+x,z=i*3,p=src.subarray(i*4,i*4+3),l=Y(p),c=Math.max(...p)-Math.min(...p),mono=m===2||c<=guard*.38,avg=Y(err.subarray(z,z+3)),u=[0,1,2].map(k=>mono?l+avg:p[k]+err[z+k]),best=Infinity,id=0;
+let dir=y%2?-1:1,x=dir<0?(N-1)-j:j,i=y*N+x,z=i*3,p=src.subarray(i*4,i*4+3),l=Y(p),c=Math.max(...p)-Math.min(...p),mono=mode.mono||c<=guard*.38;
+let color=linear?[linearRGB[p[0]],linearRGB[p[1]],linearRGB[p[2]]]:p;
+let gray=mono?Y(color)+Y(err.subarray(z,z+3)):0;
+let u=[0,1,2].map(k=>mono?gray:color[k]+err[z+k]),best=Infinity,id=0;
 for(let n=0;n<(mono?2:6);n++){
 let q=targets[n],r=u[0]-q[0],g=u[1]-q[1],b=u[2]-q[2],score=r*r+g*g+b*b+1.5*(.213*r+.715*g+.072*b)**2;
 if(score<best){best=score;id=n}}
@@ -32,7 +51,7 @@ if(l<2||l>254)continue;
 for(let dy=0;dy<lines.length&&y+dy<N;dy++){
 let row=lines[dy];for(let a=0;a<row.length;a++){
 let xx=x+dir*(a-(dy?row.length>>1:0));if(xx<0||xx>(N-1)||!row[a])continue;
-let h=(y+dy)*N+xx,f=row[a]/(m%2?16:42);
+let h=(y+dy)*N+xx,f=row[a]/mode.divisor;
 if(Math.abs(l-Y(src.subarray(h*4,h*4+3)))>75)f*=.45;
 for(let k=0;k<3;k++)err[3*h+k]+=cl(u[k]-targets[id][k],-170,170)*f
 }}}return [out,cnt]}
@@ -46,8 +65,12 @@ let photo,timer,colors=init.slice();
 try{let a=JSON.parse(localStorage.xyza3);if(Array.isArray(a)&&a.length===6&&a.every(h=>/^#[a-f0-9]{6}$/i.test(h)))colors=a}catch{}
 function paint(canvas,buf){canvas.getContext('2d').putImageData(new ImageData(buf,N,N),0,0)}
 
-let panels=['A　補正のみ / Einky用','B　6色 / Stucki','C　6色 / Floyd–Steinberg','D　白黒 / Stucki'].map((name,i)=>{
-let s=document.createElement('section');s.innerHTML='<h2>'+name+'</h2><canvas width="240" height="240"></canvas><p>画像を選択してください</p><a download="XYZA-'+['tone','stucki','floyd','mono'][i]+'.png">PNG を保存</a>';$('grid').append(s);return s});
+let panels=modes.map(({name,mono},i)=>{
+let letter=String.fromCharCode(65+i),s=document.createElement('section');
+if(i)$('target').add(new Option(letter+'　'+name,i));
+s.innerHTML='<h2>'+letter+'　'+(i&&!mono?'6色 / ':'')+name+'</h2><canvas width="240" height="240"></canvas><p>画像を選択してください</p><a download="XYZA-'+N+'-'+letter+'.png">PNG を保存</a>';
+$('grid').append(s);return s});
+$('target').add(new Option('テストパターン',0));
 function schedule(){clearTimeout(timer);timer=setTimeout(render,90)}
 let inputs=['倍率 %','左右位置','上下位置','黒レベル','暗部補正','輪郭補正','彩度 %','色ノイズ抑制'].map((name,i)=>{
 let lab=document.createElement('label');if(i<3)return {value:0,oninput(){}};lab.innerHTML=name+'<output></output><input type="range" min="'+(i?0:100)+'" max="'+[300,100,100,45,100,100,200,100][i]+'">';$('controls').append(lab);let t=lab.lastChild;t.oninput=()=>{lab.querySelector('output').textContent=t.value;schedule()};return t});
@@ -56,7 +79,7 @@ $('preset').onchange=$('reset').onclick=reset;reset();
 let wells=['黒','白','赤','黄','青','緑'].map((name,i)=>{let a=document.createElement('label');a.innerHTML=name+'<input type="color" value="'+colors[i]+'">';$('inks').append(a);a.lastChild.onchange=()=>{colors[i]=a.lastChild.value;schedule()};return a.lastChild});
 $('save').onclick=()=>{try{localStorage.xyza3=JSON.stringify(colors);$('note').textContent='記録しました'}catch{$('note').textContent='保存できません。この画面内のみ有効です'}};
 $('clear').onclick=()=>{colors=init.slice();wells.forEach((w,i)=>w.value=colors[i]);$('note').textContent='初期色を適用。記録するには左のボタンを押してください。';schedule()};
-$('sim').onchange=schedule;$('size').onchange=()=>$('grid').className=$('size').value;
+$('linear').onchange=$('sim').onchange=schedule;$('size').onchange=()=>$('grid').className=$('size').value;
 const stage=$('stage');
 let box,drag,view;
 function setBox(x,y,d){
@@ -127,8 +150,8 @@ let v=inputs.map(t=>+t.value),ctx=panels[0].querySelector('canvas').getContext('
 ctx.fillStyle='#fff';ctx.fillRect(0,0,N,N);ctx.imageSmoothingQuality='high';ctx.drawImage(photo,box.x,box.y,box.d,box.d,0,0,N,N);
 let src=tone(ctx.getImageData(0,0,N,N).data,v);
 panels.forEach((s,i)=>{
-let [buf,count]=i?dither(src,ink,v[7],i-1):[src,0],canvas=s.querySelector('canvas');
-frames[i]=buf;paint(canvas,buf);s.querySelector('a').download='XYZA-'+N+'-'+('ABCD'[i])+'.png';s.querySelector('a').href=canvas.toDataURL();
+let [buf,count]=i?dither(src,ink,v[7],modes[i],$('linear').checked):[src,0],canvas=s.querySelector('canvas');
+frames[i]=buf;paint(canvas,buf);s.querySelector('a').href=canvas.toDataURL();
 if(i&&$('sim').checked){let copy=buf.slice();for(let n=0;n<copy.length;n+=4){let id=raw.findIndex(q=>q.every((c,k)=>c===buf[n+k]));copy.set(ink[id],n)}paint(canvas,copy)}
 s.querySelector('p').textContent=i?($('sim').checked?'近似表示':'原色表示')+'　有彩色 '+(count*100/(N*N)).toFixed(1)+'%':'フルカラー ・ 減色前'
 })}
