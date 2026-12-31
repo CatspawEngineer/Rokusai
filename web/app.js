@@ -60,12 +60,13 @@ $('sim').onchange=schedule;$('size').onchange=()=>$('grid').className=$('size').
 const stage=$('stage');
 let box,drag,view;
 function setBox(x,y,d){
- let w=photo.naturalWidth,h=photo.naturalHeight;
- d=cl(Math.round(d),1,Math.min(w,h));
- box={x:cl(Math.round(x),0,w-d),y:cl(Math.round(y),0,h-d),d};
+ let w=photo.naturalWidth,h=photo.naturalHeight,max=Math.max(N,w,h);
+ d=cl(Math.round(d),1,max);
+ let x0=Math.min(0,w-d),x1=Math.max(0,w-d),y0=Math.min(0,h-d),y1=Math.max(0,h-d);
+ box={x:cl(Math.round(x),x0,x1),y:cl(Math.round(y),y0,y1),d};
  drawStage();schedule()
 }
-function fit(){if(!photo)return;let w=photo.naturalWidth,h=photo.naturalHeight,d=Math.min(w,h);setBox((w-d)/2,(h-d)/2,d)}
+function fit(){if(!photo)return;let w=photo.naturalWidth,h=photo.naturalHeight,d=Math.max(N,w,h);setBox((w-d)/2,(h-d)/2,d)}
 function drawStage(){
  let W=stage.clientWidth,H=stage.clientHeight,r=window.devicePixelRatio||1;
  stage.width=Math.round(W*r);stage.height=Math.round(H*r);
@@ -102,13 +103,13 @@ stage.onpointermove=e=>{
  let dx=(X-a.X)/a.k,dy=(Y-a.Y)/a.k;
  if(!a.resize)return setBox(a.x+dx,a.y+dy,a.d);
  let fx=a.x+(a.sx<0?a.d:0),fy=a.y+(a.sy<0?a.d:0);
- let max=Math.min(a.sx<0?fx:photo.naturalWidth-fx,a.sy<0?fy:photo.naturalHeight-fy);
- let d=cl(Math.round(a.d+(dx*a.sx+dy*a.sy)/2),Math.min(max,Math.ceil(Math.min(photo.naturalWidth,photo.naturalHeight)/8)),max);
+ let max=Math.max(N,photo.naturalWidth,photo.naturalHeight);
+ let d=cl(Math.round(a.d+(dx*a.sx+dy*a.sy)/2),1,max);
  setBox(fx-(a.sx<0?d:0),fy-(a.sy<0?d:0),d)
 };
 stage.onpointerup=stage.onpointercancel=stage.onlostpointercapture=e=>{if(drag&&drag.id===e.pointerId){drag=null;clearTimeout(timer);render()}};
 function zoom(f){
- if(!photo)return;let max=Math.min(photo.naturalWidth,photo.naturalHeight),d=cl(Math.round(box.d*f),Math.ceil(max/8),max);
+ if(!photo)return;let max=Math.max(N,photo.naturalWidth,photo.naturalHeight),d=cl(Math.round(box.d*f),1,max);
  setBox(box.x+(box.d-d)/2,box.y+(box.d-d)/2,d)
 }
 stage.addEventListener('wheel',e=>{if(photo&&!drag){e.preventDefault();zoom(e.deltaY>0?1.1:1/1.1)}},{passive:false});
