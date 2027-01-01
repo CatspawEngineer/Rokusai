@@ -21,7 +21,7 @@ const stucki=[[0,8,4],[2,4,8,4,2],[1,2,4,2,1]];
 const modes=[
  {name:'補正のみ / Einky用'},
  {name:'Stucki',lines:stucki,divisor:42},
- {name:'Floyd–Steinberg',lines:[[0,7],[3,5,1]],divisor:16},
+ {name:'Floyd–Steinberg',lines:[[0,7],[3,5,1]],divisor:16,jitter:40},
  {name:'白黒 / Stucki',lines:stucki,divisor:42,mono:true},
  // Atkinson distributes only 6/8 of the error.
  {name:'Atkinson',lines:[[0,1,1],[1,1,1],[1]],divisor:8},
@@ -32,7 +32,14 @@ const linearRGB=Float32Array.from({length:256},(_,i)=>{
  let v=i/255;
  return 255*(v<=.04045?v/12.92:((v+.055)/1.055)**2.4)
 });
-function dither(src,ink,guard,mode,linear=false){
+// Repeatable threshold variation affects ink selection only, never the error balance.
+function thresholdOffset(i,amplitude){
+ let h=Math.imul(i+1,0x9e3779b1);
+ h=Math.imul(h^(h>>>16),0x85ebca6b);
+ return (h/2147483648)*amplitude
+}
+function dither(src,ink,guard,mode,linear=false,adaptive=false){
+adaptive=adaptive&&mode.lines.length>0;
 linear=linear&&!mode.mono&&mode.lines.length>0;
 if(linear)ink=ink.map(p=>p.map(v=>linearRGB[v]));
 let err=new Float32Array(3*N*N),out=new Uint8ClampedArray(4*N*N),lines=mode.lines,cnt=0;
@@ -42,8 +49,9 @@ let dir=y%2?-1:1,x=dir<0?(N-1)-j:j,i=y*N+x,z=i*3,p=src.subarray(i*4,i*4+3),l=Y(p
 let color=linear?[linearRGB[p[0]],linearRGB[p[1]],linearRGB[p[2]]]:p;
 let gray=mono?Y(color)+Y(err.subarray(z,z+3)):0;
 let u=[0,1,2].map(k=>mono?gray:color[k]+err[z+k]),best=Infinity,id=0;
+let offset=adaptive?thresholdOffset(i,mode.jitter??22):0;
 for(let n=0;n<(mono?2:6);n++){
-let q=targets[n],r=u[0]-q[0],g=u[1]-q[1],b=u[2]-q[2],score=r*r+g*g+b*b+1.5*(.213*r+.715*g+.072*b)**2;
+let q=targets[n],r=u[0]+offset-q[0],g=u[1]+offset-q[1],b=u[2]+offset-q[2],score=r*r+g*g+b*b+1.5*(.213*r+.715*g+.072*b)**2;
 if(score<best){best=score;id=n}}
 if(l<2)id=0;if(l>254)id=1;
 out.set(raw[id],i*4);out[i*4+3]=255;if(id>1)cnt++;
@@ -52,7 +60,12 @@ for(let dy=0;dy<lines.length&&y+dy<N;dy++){
 let row=lines[dy];for(let a=0;a<row.length;a++){
 let xx=x+dir*(a-(dy?row.length>>1:0));if(xx<0||xx>(N-1)||!row[a])continue;
 let h=(y+dy)*N+xx,f=row[a]/mode.divisor;
-if(Math.abs(l-Y(src.subarray(h*4,h*4+3)))>75)f*=.45;
+if(adaptive){
+ // Stop propagation across strong color edges, even at equal luminance.
+ let t=h*4,d=Math.max(Math.abs(p[0]-src[t]),Math.abs(p[1]-src[t+1]),Math.abs(p[2]-src[t+2]));
+ if(d>=96)continue;
+ if(d>24)f*=(96-d)/72
+}else if(Math.abs(l-Y(src.subarray(h*4,h*4+3)))>75)f*=.45;
 for(let k=0;k<3;k++)err[3*h+k]+=cl(u[k]-targets[id][k],-170,170)*f
 }}}return [out,cnt]}
 function pack(frame,map,low){
@@ -60,6 +73,30 @@ if(!frame||frame.length!==N*N*4)throw Error('元画像を選択してくださ�
 if(new Set(map).size!==6||map.some(x=>!Number.isInteger(x)||x<0||x>15))throw Error('コードには重複しない0〜15の整数を指定してください');
 let buf=new Uint8Array(N*N/2);
 for(let i=0;i<N*N;i++){let id=raw.findIndex(p=>p.every((v,k)=>v===frame[4*i+k]));if(id<0)throw Error('パレット外');buf[i>>1]|=map[id]<<(((i&1)===low)?4:0)}return buf}
+// Analyze the uncorrected crop so repeated previews never compound adjustments.
+function autoSettings(src){
+ let hist=new Uint32Array(256),count=0,chroma=0;
+ for(let i=0;i<src.length;i+=4){
+  let r=src[i],g=src[i+1],b=src[i+2],lo=Math.min(r,g,b);
+  if(lo===255)continue; // Includes white padding around non-square images.
+  hist[Math.round(.213*r+.715*g+.072*b)]++;
+  chroma+=Math.max(r,g,b)-lo;count++
+ }
+ function percentile(f){
+  let rank=Math.ceil(count*f);
+  for(let i=0;i<256;i++)if((rank-=hist[i])<=0)return i;
+  return 255
+ }
+ let low=percentile(.02),mid=percentile(.5),span=percentile(.98)-low;
+ if(!count||span<12)return [0,0,0,100,0];
+ // Limit black clipping and gamma lift on deliberately dark images.
+ let black=Math.round(Math.min(24,low*.4,span*.18));
+ let lift=Math.round(cl((140-mid+black)*.48,0,55));
+ let edge=Math.round(cl(32-span*.1,8,28)),c=chroma/count;
+ let sat=c<4?100:Math.round(100+cl((95-c)*.24,0,18));
+ let guard=Math.round(cl(52-c*.4,16,52));
+ return [black,lift,edge,sat,guard]
+}
 const presets=[[100,50,0,13,50,38,125,52],[100,50,50,3,30,25,110,38],[100,50,50,0,8,8,105,25],[100,50,50,0,0,0,100,0]];
 let photo,timer,colors=init.slice();
 try{let a=JSON.parse(localStorage.xyza3);if(Array.isArray(a)&&a.length===6&&a.every(h=>/^#[a-f0-9]{6}$/i.test(h)))colors=a}catch{}
@@ -72,14 +109,26 @@ s.innerHTML='<h2>'+letter+'　'+(i&&!mono?'6色 / ':'')+name+'</h2><canvas width
 $('grid').append(s);return s});
 $('target').add(new Option('テストパターン',0));
 function schedule(){clearTimeout(timer);timer=setTimeout(render,90)}
+let autoActive=false;
 let inputs=['倍率 %','左右位置','上下位置','黒レベル','暗部補正','輪郭補正','彩度 %','色ノイズ抑制'].map((name,i)=>{
-let lab=document.createElement('label');if(i<3)return {value:0,oninput(){}};lab.innerHTML=name+'<output></output><input type="range" min="'+(i?0:100)+'" max="'+[300,100,100,45,100,100,200,100][i]+'">';$('controls').append(lab);let t=lab.lastChild;t.oninput=()=>{lab.querySelector('output').textContent=t.value;schedule()};return t});
-function reset(){inputs.forEach((t,i)=>{t.value=presets[$('preset').selectedIndex][i];t.oninput()})}
+let lab=document.createElement('label');if(i<3)return {value:0,oninput(){}};lab.innerHTML=name+'<output></output><input type="range" min="'+(i?0:100)+'" max="'+[300,100,100,45,100,100,200,100][i]+'">';$('controls').append(lab);let t=lab.lastChild;t.oninput=()=>{if(autoActive){autoActive=false;$('autoNote').textContent='手動調整中です。「戻す」で自動補正を再開します。'}lab.querySelector('output').textContent=t.value;schedule()};return t});
+function setAdjustments(values){
+ values.forEach((v,i)=>{
+  let t=inputs[i+3];t.value=v;t.parentElement.querySelector('output').textContent=t.value
+ })
+}
+function reset(){
+ autoActive=$('preset').value==='auto';
+ $('autoNote').textContent=autoActive?'切り抜きに合わせて自動補正します。スライダーを動かすと手動調整に切り替わります。':'';
+ if(!autoActive)setAdjustments(presets[$('preset').selectedIndex].slice(3));
+ else if(!photo)setAdjustments([0,0,0,100,0]);
+ schedule()
+}
 $('preset').onchange=$('reset').onclick=reset;reset();
 let wells=['黒','白','赤','黄','青','緑'].map((name,i)=>{let a=document.createElement('label');a.innerHTML=name+'<input type="color" value="'+colors[i]+'">';$('inks').append(a);a.lastChild.onchange=()=>{colors[i]=a.lastChild.value;schedule()};return a.lastChild});
 $('save').onclick=()=>{try{localStorage.xyza3=JSON.stringify(colors);$('note').textContent='記録しました'}catch{$('note').textContent='保存できません。この画面内のみ有効です'}};
 $('clear').onclick=()=>{colors=init.slice();wells.forEach((w,i)=>w.value=colors[i]);$('note').textContent='初期色を適用。記録するには左のボタンを押してください。';schedule()};
-$('linear').onchange=$('sim').onchange=schedule;$('size').onchange=()=>$('grid').className=$('size').value;
+$('adaptive').onchange=$('linear').onchange=$('sim').onchange=schedule;$('size').onchange=()=>$('grid').className=$('size').value;
 const stage=$('stage');
 let box,drag,view;
 function setBox(x,y,d){
@@ -146,11 +195,13 @@ new ResizeObserver(drawStage).observe(stage);
 
 function render(){
 if(!photo)return;
-let v=inputs.map(t=>+t.value),ctx=panels[0].querySelector('canvas').getContext('2d'),ink=colors.map(rgb);
+let ctx=panels[0].querySelector('canvas').getContext('2d'),ink=colors.map(rgb);
 ctx.fillStyle='#fff';ctx.fillRect(0,0,N,N);ctx.imageSmoothingQuality='high';ctx.drawImage(photo,box.x,box.y,box.d,box.d,0,0,N,N);
-let src=tone(ctx.getImageData(0,0,N,N).data,v);
+let crop=ctx.getImageData(0,0,N,N).data;
+if(autoActive)setAdjustments(autoSettings(crop));
+let v=inputs.map(t=>+t.value),src=tone(crop,v);
 panels.forEach((s,i)=>{
-let [buf,count]=i?dither(src,ink,v[7],modes[i],$('linear').checked):[src,0],canvas=s.querySelector('canvas');
+let [buf,count]=i?dither(src,ink,v[7],modes[i],$('linear').checked,$('adaptive').checked):[src,0],canvas=s.querySelector('canvas');
 frames[i]=buf;paint(canvas,buf);s.querySelector('a').href=canvas.toDataURL();
 if(i&&$('sim').checked){let copy=buf.slice();for(let n=0;n<copy.length;n+=4){let id=raw.findIndex(q=>q.every((c,k)=>c===buf[n+k]));copy.set(ink[id],n)}paint(canvas,copy)}
 s.querySelector('p').textContent=i?($('sim').checked?'近似表示':'原色表示')+'　有彩色 '+(count*100/(N*N)).toFixed(1)+'%':'フルカラー ・ 減色前'
