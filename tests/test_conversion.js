@@ -4,10 +4,10 @@ const {test} = require('node:test');
 
 // Load the conversion functions without starting the browser UI or polling the reader.
 const source = readFileSync(require.resolve('../web/app.js'), 'utf8');
-const {dither, modes, raw, encode, chart, ink} = new Function(
+const {autoSettings, tone, dither, modes, raw, encode, chart, ink} = new Function(
   source.slice(0, source.indexOf('const presets')) +
   source.slice(source.indexOf('function encode('), source.indexOf('let pending=')) +
-  'return {dither, modes, raw, encode, chart, ink:init.map(rgb)}'
+  'return {autoSettings, tone, dither, modes, raw, encode, chart, ink:init.map(rgb)}'
 )();
 
 test('Atkinson spreads gray error while direct quantization keeps a flat fill', () => {
@@ -66,5 +66,87 @@ test('linear mixing reduces mean reflected RGB error for each group of patches',
 test('mixing leaves monochrome and direct quantization unchanged', () => {
   for (const mode of [modes[3], modes[5]]) {
     assert.deepEqual(dither(sample, ink, 38, mode, true), dither(sample, ink, 38, mode, false));
+  }
+});
+
+test('adaptive dithering breaks up periodic patterns while preserving mid-gray', () => {
+  const gray = new Uint8ClampedArray(240 * 240 * 4).fill(128);
+  for (let i = 3; i < gray.length; i += 4) gray[i] = 255;
+  for (const mode of modes.slice(1, 5)) {
+    const [frame] = dither(gray, raw, 38, mode, false, true);
+    let sum = 0, matches = 0;
+    for (let i = 0; i < frame.length; i += 4) {
+      sum += frame[i];
+      if (i % 960 >= 8 && frame[i] === frame[i - 8]) matches++;
+    }
+    assert.ok(Math.abs(sum / 57600 - 128) < 1, mode.name);
+    assert.ok(Math.abs(matches / (238 * 240) - 0.5) < 0.32, mode.name);
+  }
+});
+
+test('a similar-luminance color across a strong edge cannot change the other half', () => {
+  const split = new Uint8ClampedArray(240 * 240 * 4);
+  for (let i = 0; i < split.length; i += 4) {
+    split.set(i % 960 < 480 ? [240,5,0,255] : [0,76,0,255], i);
+  }
+  const convert = src => dither(src, ink, 38, modes[1], true, true)[0];
+  const actual = convert(split);
+  const isolated = split.slice();
+  for (let i = 0; i < isolated.length; i += 4) {
+    if (i % 960 < 480) isolated.set([255,255,255,255], i);
+  }
+  const expected = convert(isolated);
+  for (let y = 0; y < 240; y++) {
+    const start = 960 * y + 480;
+    assert.deepEqual(actual.subarray(start, start + 480), expected.subarray(start, start + 480));
+  }
+});
+
+test('adaptive conversion is repeatable and leaves direct quantization unchanged', () => {
+  const convert = (mode, on) => dither(sample, ink, 38, mode, true, on)[0];
+  const frame = convert(modes[2], true);
+  assert.deepEqual(frame, convert(modes[2], true));
+  assert.equal(encode(frame).length, 28800);
+  assert.deepEqual(convert(modes[5], true), convert(modes[5], false));
+});
+
+function grayRamp(start) {
+  const pixels = new Uint8ClampedArray(240 * 240 * 4);
+  for (let i = 0; i < pixels.length; i += 4) {
+    const v = start + (i / 4) % 80;
+    pixels.set([v,v,v,255], i);
+  }
+  return pixels;
+}
+
+test('automatic correction lifts a dark crop and avoids lifting bright highlights', () => {
+  const dark = grayRamp(10);
+  const settings = autoSettings(dark);
+  const result = tone(dark, [0,0,0,...settings]);
+  assert.ok(result[160] > dark[160]);
+  assert.equal(result[160], result[161]);
+  assert.equal(settings[3], 100);
+  assert.equal(autoSettings(grayRamp(165))[1], 0);
+  assert.deepEqual(autoSettings(dark), settings);
+});
+
+test('automatic correction ignores white margins and leaves flat fills alone', () => {
+  const crop = grayRamp(20);
+  const padded = crop.slice();
+  padded.fill(255, padded.length / 4);
+  assert.deepEqual(autoSettings(padded), autoSettings(crop));
+  for (const v of [0, 100, 255]) {
+    const flat = new Uint8ClampedArray([v,v,v,255]);
+    assert.deepEqual(autoSettings(flat), [0,0,0,100,0]);
+  }
+});
+
+test('automatic correction respects slider ranges and avoids oversaturating vivid colors', () => {
+  const vivid = new Uint8ClampedArray([255,0,0,255,0,255,0,255]);
+  assert.equal(autoSettings(vivid)[3], 100);
+  for (const crop of [sample, vivid, grayRamp(0), grayRamp(175)]) {
+    autoSettings(crop).forEach((value,i) => {
+      assert.ok(Number.isInteger(value) && value >= 0 && value <= [45,100,100,200,100][i]);
+    });
   }
 });
